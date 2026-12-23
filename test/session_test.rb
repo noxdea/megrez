@@ -375,6 +375,7 @@ class SessionTest < Minitest::Test
   def test_invalid_messages_do_not_end_the_session
     adapter_input, output = IO.pipe
     input, adapter_output = IO.pipe
+    [adapter_input, output, input, adapter_output].each(&:binmode)
     server = Thread.new do
       while (request = Megrez::Transport.read_message(adapter_input))
         body = request["command"] == "bad" ? [] : {}
