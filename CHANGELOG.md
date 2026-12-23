@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.2 - 2026-12-24
 
 - Accept messages numbered 0, as `lldb-dap` sends them, and `null` bodies and arguments.
 - Fail only the affected request when an adapter sends an invalid response, and skip invalid events, instead of ending the session.
