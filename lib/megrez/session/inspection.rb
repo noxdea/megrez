@@ -85,6 +85,11 @@ module Megrez
       send_request("completions", arguments, states: [:stopped]) { |body| Results.completions(body) }
     end
 
+    def exception_info(thread_id)
+      thread_id = Protocol.integer(thread_id, "thread id")
+      send_request("exceptionInfo", {threadId: thread_id}, states: [:stopped]) { |body| Results.exception_info(body) }
+    end
+
     def source(reference)
       reference = Protocol.uint(reference, "source reference")
       send_request("source", {sourceReference: reference}, states: %i[configuring running stopped]) do |body|

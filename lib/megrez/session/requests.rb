@@ -11,6 +11,12 @@ module Megrez
     end
 
     def configuration_done
+      # DAP forbids the request unless the adapter supports it; configuration is then already complete.
+      unless capabilities["supportsConfigurationDoneRequest"]
+        transition("configurationDone", from: :configuring, to: :running)
+        return Future.new(0).tap { |future| future.fulfill({}.freeze) }
+      end
+
       transition_request("configurationDone", {}, from: :configuring, to: :running) { |body| Results.body(body) }
     end
 
@@ -20,7 +26,7 @@ module Megrez
       future = transition_request(
         "disconnect",
         {terminateDebuggee: terminate, restart: restart},
-        from: %i[initialized configuring running stopped],
+        from: %i[initialized configuring running stopped terminated],
         to: :terminated
       ) { |body| Results.body(body) }
       future.then { |_value, _error| close }
@@ -61,6 +67,16 @@ module Megrez
       breakpoint_request("setDataBreakpoints", breakpoints: values)
     end
 
+    # The returned "dataId" is what set_data_breakpoints expects.
+    def data_breakpoint_info(name, reference: nil, frame_id: nil)
+      arguments = {name: Protocol.string(name, "data breakpoint name", empty: false)}
+      arguments[:variablesReference] = Results.decode_reference(reference, generation) unless reference.nil?
+      arguments[:frameId] = Protocol.integer(frame_id, "frame id") unless frame_id.nil?
+      send_request("dataBreakpointInfo", arguments, states: %i[configuring stopped running]) do |body|
+        Results.data_breakpoint_info(body)
+      end
+    end
+
     def continue(thread_id, all: false)
       Protocol.boolean(all, "all")
       execution_request("continue", thread_id, singleThread: !all)
@@ -77,6 +93,15 @@ module Megrez
     end
 
     def step_out(thread_id) = execution_request("stepOut", thread_id)
+
+    def step_back(thread_id, granularity: :statement)
+      execution_request("stepBack", thread_id, granularity: granularity_value(granularity))
+    end
+
+    def reverse_continue(thread_id, all: false)
+      Protocol.boolean(all, "all")
+      execution_request("reverseContinue", thread_id, singleThread: !all)
+    end
 
     def pause(thread_id)
       thread_id = Protocol.integer(thread_id, "thread id")

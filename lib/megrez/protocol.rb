@@ -10,7 +10,8 @@ module Megrez
     def validate_message(message)
       raise Error, "DAP message must be an object" unless message.is_a?(Hash)
 
-      uint(message["seq"], "DAP seq", positive: true)
+      # lldb-dap sends 0 as the seq of every message.
+      uint(message["seq"], "DAP seq")
       case message["type"]
       when "request" then validate_request(message)
       when "response" then validate_response(message)
@@ -27,23 +28,23 @@ module Megrez
 
     def validate_request(message)
       string(message["command"], "DAP command", empty: false, max: 256)
-      validate_json(object(message["arguments"], "DAP request arguments"), 0) if message.key?("arguments")
+      validate_json(object(message["arguments"], "DAP request arguments"), 0) unless message["arguments"].nil?
       forbidden = %w[request_seq success event]
       raise Error, "invalid DAP request fields" if forbidden.any? { |key| message.key?(key) }
     end
 
     def validate_response(message)
-      uint(message["request_seq"], "DAP request_seq", positive: true)
+      uint(message["request_seq"], "DAP request_seq")
       boolean(message["success"], "DAP response success")
       string(message["command"], "DAP response command", empty: false, max: 256)
       string(message["message"], "DAP response message", max: 4096) if message.key?("message")
-      validate_json(object(message["body"], "DAP response body"), 0) if message.key?("body")
+      validate_json(object(message["body"], "DAP response body"), 0) unless message["body"].nil?
       raise Error, "invalid DAP response fields" if message.key?("event")
     end
 
     def validate_event(message)
       string(message["event"], "DAP event", empty: false, max: 256)
-      validate_json(object(message["body"], "DAP event body"), 0) if message.key?("body")
+      validate_json(object(message["body"], "DAP event body"), 0) unless message["body"].nil?
       forbidden = %w[request_seq success command]
       raise Error, "invalid DAP event fields" if forbidden.any? { |key| message.key?(key) }
     end

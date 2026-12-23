@@ -77,11 +77,10 @@ module Megrez
         supportsStartDebuggingRequest: reverse_requests.include?("startDebugging")
       }
       future = send_request("initialize", arguments, states: [:initialized], allow_unstarted: true) do |body|
-        Results.capabilities(body)
+        value = Results.capabilities(body)
+        @lock.synchronize { @capabilities = value }
       end
-      value = future.await(timeout: timeout)
-      @lock.synchronize { @capabilities = value }
-      value
+      future.await(timeout: timeout)
     rescue StandardError
       close if started_now
       raise
@@ -168,8 +167,8 @@ module Megrez
       end
     end
 
-    def transition_request(command, arguments, from:, to:, &validate)
-      previous = @lock.synchronize do
+    def transition(command, from:, to:)
+      @lock.synchronize do
         raise Error, "debug session is closed" if @closing
         raise Error, "debug session has not started" unless @started
         raise Error, "#{command} is invalid while #{@state}" unless Array(from).include?(@state)
@@ -178,6 +177,10 @@ module Megrez
         @state = to
         old
       end
+    end
+
+    def transition_request(command, arguments, from:, to:, &validate)
+      previous = transition(command, from: from, to: to)
       future = send_request(command, arguments, states: [to], &validate)
       future.then do |_value, error|
         @lock.synchronize do

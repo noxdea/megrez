@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Accept messages numbered 0, as `lldb-dap` sends them, and `null` bodies and arguments.
+- Fail only the affected request when an adapter sends an invalid response, and skip invalid events, instead of ending the session.
+- Do not send `configurationDone` to adapters that do not support it.
+- Allow `Session#disconnect` after the debuggee has terminated.
+- Make `Session#capabilities` available to `initialized` event handlers.
+- Add `Session#exception_info`, `#data_breakpoint_info`, `#step_back`, and `#reverse_continue`.
+
 ## 0.1.1 - 2026-09-16
 
 - Fixed debug adapter process shutdown on Windows

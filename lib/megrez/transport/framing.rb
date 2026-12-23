@@ -42,17 +42,25 @@ module Megrez
       body.force_encoding(Encoding::UTF_8)
       raise Error, "invalid DAP UTF-8 body" unless body.valid_encoding?
 
-      Protocol.validate_message(JSON.parse(body))
+      validate_received(JSON.parse(body))
     rescue JSON::ParserError => error
       raise Error, "invalid DAP JSON: #{error.message.byteslice(0, 256)}"
     end
 
+    def self.validate_received(message)
+      Protocol.validate_message(message)
+    rescue Error => error
+      contained = message.is_a?(Hash) && (message["type"] == "event" ||
+        (message["type"] == "response" && message["request_seq"].is_a?(Integer)))
+      raise contained ? InvalidMessage.new(error.message, message) : error
+    end
+    private_class_method :validate_received
+
     def self.frame(message)
       raise Error, "DAP message must be an object" unless message.is_a?(Hash)
 
-      normalized = JSON.parse(JSON.generate(message))
-      Protocol.validate_message(normalized)
-      body = JSON.generate(normalized).b
+      body = JSON.generate(message).b
+      Protocol.validate_message(JSON.parse(body))
       raise Error, "oversized DAP message" unless body.bytesize.between?(1, MAX_MESSAGE)
 
       "Content-Length: #{body.bytesize}\r\n\r\n".b + body

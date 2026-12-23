@@ -305,6 +305,127 @@ class SessionTest < Minitest::Test
     session&.close
   end
 
+  def test_adapter_that_numbers_every_message_zero_and_sends_null_bodies
+    zero = lambda do |body, *events|
+      lambda do |_arguments, request|
+        [{"seq" => 0, "type" => "response", "request_seq" => request["seq"], "success" => true,
+          "command" => request["command"], "body" => body},
+         *events.map { |event| {"seq" => 0, "type" => "event", "event" => event, "body" => nil} }]
+      end
+    end
+    adapter = Megrez::Testing::FakeAdapter.new(responses: {
+      "initialize" => zero.call({"supportsConfigurationDoneRequest" => true}),
+      "launch" => zero.call(nil, "initialized"),
+      "configurationDone" => zero.call(nil, "stopped")
+    })
+    session, = session_for(adapter)
+    session.start(adapter_id: "lldb-dap")
+
+    assert_equal({}, session.launch({}).await(timeout: 1))
+    assert_equal({}, session.configuration_done.await(timeout: 1))
+    wait_until { session.state == :stopped }
+    assert_empty session.errors
+  ensure
+    session&.close
+  end
+
+  def test_configuration_done_is_not_sent_to_an_adapter_without_support
+    session, adapter = session_for(Megrez::Testing::FakeAdapter.new(capabilities: {}))
+    session.start(adapter_id: "fake")
+    session.launch({}).await(timeout: 1)
+
+    assert_equal({}, session.configuration_done.await(timeout: 1))
+    assert_equal :running, session.state
+    refute_includes adapter.messages.map { |message| message["command"] }, "configurationDone"
+    assert_raises(Megrez::Error) { session.configuration_done }
+  ensure
+    session&.close
+  end
+
+  def test_initialized_handler_sees_the_capabilities
+    adapter = Megrez::Testing::FakeAdapter.new(responses: {
+      "initialize" => lambda do |_arguments, request|
+        [{"seq" => 1, "type" => "response", "request_seq" => request["seq"], "success" => true,
+          "command" => "initialize", "body" => {"supportsStepBack" => true}},
+         {"seq" => 2, "type" => "event", "event" => "initialized"}]
+      end
+    })
+    session, = session_for(adapter)
+    seen = Queue.new
+    session.on(:initialized) { seen << session.capabilities }
+    session.start(adapter_id: "fake")
+
+    wait_until { !seen.empty? }
+    assert_equal({"supportsStepBack" => true}, seen.pop)
+  ensure
+    session&.close
+  end
+
+  def test_disconnect_after_the_debuggee_terminated
+    session, adapter = stopped_session
+    adapter.emit("terminated")
+    wait_until { session.state == :terminated }
+
+    session.disconnect.await(timeout: 1)
+    assert_equal "disconnect", adapter.messages.last["command"]
+  ensure
+    session&.close
+  end
+
+  def test_invalid_messages_do_not_end_the_session
+    adapter_input, output = IO.pipe
+    input, adapter_output = IO.pipe
+    server = Thread.new do
+      while (request = Megrez::Transport.read_message(adapter_input))
+        body = request["command"] == "bad" ? [] : {}
+        messages = [{seq: 1, type: "event", event: "output", body: []},
+          {seq: 2, type: "response", request_seq: request["seq"], success: true, command: request["command"], body: body}]
+        messages.each do |message|
+          json = JSON.generate(message)
+          adapter_output.write("Content-Length: #{json.bytesize}\r\n\r\n#{json}")
+        end
+      end
+    end
+    session = Megrez::Session.new(Megrez::Transport.new(input, output))
+    session.start(adapter_id: "fake")
+
+    assert_raises(Megrez::Error) { session.request("bad").await(timeout: 1) }
+    assert_equal({}, session.request("good").await(timeout: 1))
+    assert_equal :initialized, session.state
+    assert_equal ["DAP event body must be an object"], session.errors.map(&:message).uniq
+  ensure
+    session&.close
+    server&.kill
+    server&.join
+    [adapter_input, output, input, adapter_output].each { |io| io&.close }
+  end
+
+  def test_exception_info_data_breakpoint_info_and_reverse_execution
+    adapter = Megrez::Testing::FakeAdapter.new(responses: {
+      "exceptionInfo" => {"exceptionId" => "RuntimeError", "breakMode" => "always", "details" => {"message" => "boom"}},
+      "dataBreakpointInfo" => {"dataId" => nil, "description" => "not available"}
+    })
+    session, = session_for(adapter)
+    session.start(adapter_id: "fake")
+    session.launch({}).await(timeout: 1)
+    session.configuration_done.await(timeout: 1)
+    wait_until { session.state == :stopped }
+
+    assert_equal "RuntimeError", session.exception_info(1).await(timeout: 1)["exceptionId"]
+    scope = session.scopes(10).await(timeout: 1).first
+    info = session.data_breakpoint_info("value0", reference: scope.variables_reference).await(timeout: 1)
+    assert_equal "not available", info["description"]
+    assert_equal({"name" => "value0", "variablesReference" => 1}, adapter.messages.last["arguments"])
+
+    session.step_back(1, granularity: :line).await(timeout: 1)
+    assert_equal({"threadId" => 1, "granularity" => "line"}, adapter.messages.last["arguments"])
+    wait_until { session.generation == 2 }
+    session.reverse_continue(1).await(timeout: 1)
+    assert_equal ["reverseContinue", true], [adapter.messages.last["command"], adapter.messages.last.dig("arguments", "singleThread")]
+  ensure
+    session&.close
+  end
+
   private
 
   def stopped_session(variable_count: 3, **options)

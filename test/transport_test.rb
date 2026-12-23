@@ -28,7 +28,7 @@ class TransportTest < Minitest::Test
 
   def test_rejects_malformed_messages_and_resource_exhaustion
     invalid = [
-      {seq: 0, type: "event", event: "stopped"},
+      {seq: -1, type: "event", event: "stopped"},
       {seq: 1, type: "unknown"},
       {seq: 1, type: "request", command: ""},
       {seq: 1, type: "response", request_seq: 1, success: "yes", command: "x"},
@@ -40,6 +40,16 @@ class TransportTest < Minitest::Test
     huge = {seq: 1, type: "event", event: "output", body: {output: "x" * (33 << 20)}}
     assert_raises(Megrez::Error) { Megrez::Transport.frame(huge) }
     assert_raises(Megrez::Error) { Megrez::Results.encode_reference(0x8000_0000, 1) }
+  end
+
+  def test_accepts_zero_sequence_numbers_and_null_bodies
+    [
+      {"seq" => 0, "type" => "event", "event" => "initialized", "body" => nil},
+      {"seq" => 0, "type" => "response", "request_seq" => 1, "success" => true, "command" => "launch", "body" => nil},
+      {"seq" => 0, "type" => "request", "command" => "runInTerminal", "arguments" => nil}
+    ].each do |message|
+      assert_equal message, Megrez::Transport.read_message(StringIO.new(Megrez::Transport.frame(message)))
+    end
   end
 
   def test_stdio_transport_uses_an_argument_array

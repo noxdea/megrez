@@ -89,6 +89,23 @@ module Megrez
       end.freeze
     end
 
+    def exception_info(body)
+      body = Protocol.object(body, "exceptionInfo response")
+      Protocol.string(body["exceptionId"], "exception id")
+      Protocol.string(body["breakMode"], "exception breakMode")
+      Protocol.optional_string(body["description"], "exception description")
+      Protocol.object(body["details"], "exception details") unless body["details"].nil?
+      Protocol.deep_freeze(body.dup)
+    end
+
+    def data_breakpoint_info(body)
+      body = Protocol.object(body, "dataBreakpointInfo response")
+      Protocol.optional_string(body["dataId"], "data breakpoint dataId")
+      Protocol.string(body["description"], "data breakpoint description")
+      Protocol.collection(body["accessTypes"], "data breakpoint accessTypes") unless body["accessTypes"].nil?
+      Protocol.deep_freeze(body.dup)
+    end
+
     def source_content(body)
       body = Protocol.object(body, "source response")
       Protocol.string(body["content"], "source content")

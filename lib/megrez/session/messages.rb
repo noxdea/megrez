@@ -62,6 +62,7 @@ module Megrez
     end
 
     def process_message(message, error)
+      return reject_message(error) if error.is_a?(Transport::InvalidMessage)
       return fail_connection(error) if error
 
       Protocol.validate_message(message)
@@ -70,6 +71,19 @@ module Megrez
       when "event" then process_event(message)
       when "request" then process_reverse_request(message)
       end
+    end
+
+    # Only the request that an invalid response answers fails; the session goes on.
+    def reject_message(error)
+      received = error.received
+      error = Error.new(error.message)
+      return record_error(error) unless received["type"] == "response"
+
+      sequence = received["request_seq"]
+      ignored, pending = @lock.synchronize { [@ignored_responses.delete(sequence), @pending.delete(sequence)] }
+      return if ignored
+
+      pending ? pending.future.fulfill(error: error) : record_error(error)
     end
 
     def process_response(message)
@@ -92,7 +106,7 @@ module Megrez
         return pending.future.fulfill(error: AdapterError.new(pending.command, text, body))
       end
 
-      body = message.fetch("body", {})
+      body = message["body"] || {}
       value = pending.validate ? pending.validate.call(body) : body
       pending.future.fulfill(value)
     rescue StandardError => error
@@ -101,7 +115,7 @@ module Megrez
 
     def process_event(message)
       key = event_key(message["event"])
-      body = Protocol.deep_freeze(message.fetch("body", {}).dup)
+      body = Protocol.deep_freeze((message["body"] || {}).dup)
       handlers = @lock.synchronize do
         case key
         when :stopped
@@ -128,7 +142,7 @@ module Megrez
       handler = @lock.synchronize { @request_handlers[command] }
       raise AdapterError.new(command, "unsupported adapter request: #{command}") unless handler
 
-      result = handler.call(Protocol.deep_freeze(message.fetch("arguments", {}).dup)) || {}
+      result = handler.call(Protocol.deep_freeze((message["arguments"] || {}).dup)) || {}
       Protocol.object(result, "adapter request result")
       Protocol.validate_outbound(result)
       send_response(message, success: true, body: result)

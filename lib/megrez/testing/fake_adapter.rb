@@ -138,7 +138,7 @@ module Megrez
           [{"content" => "puts :ok\n", "mimeType" => "text/x-ruby"}, []]
         when "continue"
           [{"allThreadsContinued" => !arguments["singleThread"]}, [event_message("continued", "threadId" => arguments["threadId"], "allThreadsContinued" => !arguments["singleThread"])] ]
-        when "next", "stepIn", "stepOut", "restartFrame"
+        when "next", "stepIn", "stepOut", "stepBack", "reverseContinue", "restartFrame"
           [{}, [event_message("continued", "threadId" => arguments["threadId"] || 1), stopped_event]]
         when "restart"
           [{}, [event_message("continued", "threadId" => 1), stopped_event]]

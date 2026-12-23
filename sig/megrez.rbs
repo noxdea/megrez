@@ -123,6 +123,12 @@ module Megrez
     MAX_MESSAGE: Integer
     MAX_HEADER_LINE: Integer
     MAX_HEADERS: Integer
+
+    class InvalidMessage < Error
+      attr_reader received: object
+      def initialize: (String message, object received) -> void
+    end
+
     attr_reader stderr_lines: Array[String]
     attr_reader pid: Integer?
     def self.stdio: (command: Array[String], ?env: Hash[String, String?], ?cwd: String?) -> Transport
@@ -160,10 +166,13 @@ module Megrez
     def set_function_breakpoints: (Array[String] names) -> Future
     def set_exception_breakpoints: (Array[String] filters, ?options: Array[object]) -> Future
     def set_data_breakpoints: (Array[object] descriptors) -> Future
+    def data_breakpoint_info: (String name, ?reference: Integer?, ?frame_id: Integer?) -> Future
     def continue: (Integer thread_id, ?all: bool) -> Future
     def step_over: (Integer thread_id, ?granularity: :statement | :line | :instruction) -> Future
     def step_in: (Integer thread_id, ?target_id: Integer?) -> Future
     def step_out: (Integer thread_id) -> Future
+    def step_back: (Integer thread_id, ?granularity: :statement | :line | :instruction) -> Future
+    def reverse_continue: (Integer thread_id, ?all: bool) -> Future
     def pause: (Integer thread_id) -> Future
     def restart_frame: (Integer frame_id) -> Future
     def restart: (?object arguments) -> Future
@@ -176,6 +185,7 @@ module Megrez
     def set_expression: (String expression, String value, ?frame_id: Integer?) -> Future
     def evaluate: (String expression, ?frame_id: Integer?, ?context: String) -> Future
     def completions: (String text, Integer column, ?frame_id: Integer?) -> Future
+    def exception_info: (Integer thread_id) -> Future
     def source: (Integer reference) -> Future
   end
 

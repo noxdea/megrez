@@ -9,6 +9,16 @@ module Megrez
     MAX_HEADER_LINE = 8192
     MAX_HEADERS = 16_384
 
+    # One well-framed message with invalid content; the connection itself is still usable.
+    class InvalidMessage < Error
+      attr_reader :received
+
+      def initialize(message, received)
+        @received = received
+        super(message)
+      end
+    end
+
     attr_reader :stderr_lines, :pid
 
     def self.stdio(command:, env: {}, cwd: nil)
@@ -131,8 +141,13 @@ module Megrez
     private
 
     def read(receive)
-      while (message = self.class.read_message(@input))
+      loop do
+        message = self.class.read_message(@input)
+        break unless message
+
         receive.call(message, nil)
+      rescue InvalidMessage => error
+        receive.call(nil, error)
       end
       receive.call(nil, Error.new("debug adapter closed its connection")) unless closing?
     rescue StandardError => error
