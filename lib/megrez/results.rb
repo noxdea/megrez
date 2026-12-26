@@ -89,6 +89,15 @@ module Megrez
       end.freeze
     end
 
+    def step_in_targets(body)
+      array(body, "targets").map do |value|
+        value = Protocol.object(value, "step target")
+        Protocol.integer(value["id"], "step target id")
+        Protocol.string(value["label"], "step target label")
+        Protocol.deep_freeze(value.dup)
+      end.freeze
+    end
+
     def exception_info(body)
       body = Protocol.object(body, "exceptionInfo response")
       Protocol.string(body["exceptionId"], "exception id")

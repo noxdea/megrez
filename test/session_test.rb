@@ -116,6 +116,67 @@ class SessionTest < Minitest::Test
     session&.close
   end
 
+  def test_exception_breakpoints_may_be_missing_from_the_response
+    [nil, {}, {"breakpoints" => nil}].each do |body|
+      adapter = Megrez::Testing::FakeAdapter.new(responses: {"setExceptionBreakpoints" => body})
+      session, = session_for(adapter)
+      session.start(adapter_id: "fake")
+      session.launch({}).await(timeout: 1)
+      assert_equal [], session.set_exception_breakpoints(["raised"]).await(timeout: 1)
+    ensure
+      session&.close
+    end
+  end
+
+  def test_evaluate_while_running_gives_a_value_that_cannot_be_expanded
+    adapter = Megrez::Testing::FakeAdapter.new(responses: {"evaluate" => {"result" => "[1]", "variablesReference" => 5}})
+    session, = session_for(adapter)
+    session.start(adapter_id: "fake")
+    session.launch({}).await(timeout: 1)
+    session.configuration_done.await(timeout: 1)
+    wait_until { session.state == :stopped }
+    session.continue(1).await(timeout: 1)
+    wait_until { session.state == :running }
+
+    result = session.evaluate("list").await(timeout: 1)
+    assert_equal "[1]", result.value
+    session.pause(1).await(timeout: 1)
+    wait_until { session.state == :stopped }
+    assert_raises(Megrez::Error) { session.variables(result.variables_reference) }
+  ensure
+    session&.close
+  end
+
+  def test_step_in_targets
+    adapter = Megrez::Testing::FakeAdapter.new(responses: {"stepInTargets" => {"targets" => [{"id" => 3, "label" => "parse(line)"}]}})
+    session, = session_for(adapter)
+    session.start(adapter_id: "fake")
+    session.launch({}).await(timeout: 1)
+    session.configuration_done.await(timeout: 1)
+    wait_until { session.state == :stopped }
+
+    target = session.step_in_targets(10).await(timeout: 1).first
+    assert_equal [3, "parse(line)"], target.values_at("id", "label")
+    session.step_in(1, target_id: target.fetch("id")).await(timeout: 1)
+    assert_equal 3, adapter.messages.last.dig("arguments", "targetId")
+  ensure
+    session&.close
+  end
+
+  def test_cancellation_is_local_for_adapters_without_cancel
+    session, adapter = session_for(Megrez::Testing::FakeAdapter.new(capabilities: {}))
+    session.start(adapter_id: "fake")
+    request = session.request("never")
+    assert request.cancel
+    session.send(:enqueue, {
+      "seq" => 999, "type" => "response", "request_seq" => request.id, "success" => true, "command" => "never", "body" => {}
+    }, nil)
+    assert_empty session.errors
+    assert_equal %w[initialize never], adapter.messages.map { |message| message["command"] }
+  ensure
+    session&.close
+  end
+
   def test_request_cancellation_and_timeout_send_cancel
     session, adapter = session_for
     session.start(adapter_id: "fake")

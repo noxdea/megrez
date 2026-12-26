@@ -9,10 +9,12 @@ module Megrez
         next unless @pending.delete(request_id)
         next if @closing
 
-        sequence = next_sequence
         @ignored_responses[request_id] = true
-        @ignored_responses[sequence] = true
         @ignored_responses.shift while @ignored_responses.length > MAX_PENDING * 2
+        next unless @capabilities["supportsCancelRequest"]
+
+        sequence = next_sequence
+        @ignored_responses[sequence] = true
         {seq: sequence, type: "request", command: "cancel", arguments: {requestId: request_id}}
       end
       @transport.write(message) if message

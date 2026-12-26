@@ -184,6 +184,7 @@ module Megrez
     def set_variable: (Integer reference, String name, String value) -> Future
     def set_expression: (String expression, String value, ?frame_id: Integer?) -> Future
     def evaluate: (String expression, ?frame_id: Integer?, ?context: String) -> Future
+    def step_in_targets: (Integer frame_id) -> Future
     def completions: (String text, Integer column, ?frame_id: Integer?) -> Future
     def exception_info: (Integer thread_id) -> Future
     def source: (Integer reference) -> Future

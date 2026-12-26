@@ -56,7 +56,10 @@ module Megrez
         Protocol.string(filter, "exception filter", empty: false)
       end
       options = object_array(options, "exception options")
-      breakpoint_request("setExceptionBreakpoints", filters: filters, filterOptions: options)
+      # Unlike the other breakpoint requests, adapters may leave the breakpoints out of the response.
+      send_request("setExceptionBreakpoints", {filters: filters, filterOptions: options}, states: %i[configuring stopped running]) do |body|
+        Results.breakpoints({"breakpoints" => []}.merge(body.compact))
+      end
     end
 
     def set_data_breakpoints(descriptors)

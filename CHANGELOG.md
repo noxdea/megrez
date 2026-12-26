@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Accept the response to `Session#set_exception_breakpoints` without breakpoints, which the protocol allows. The request failed with an error although the adapter had set them.
+- Send `cancel` only to adapters that support it.
+- Allow `Session#evaluate` while the debuggee runs.
+- Add `Session#step_in_targets`, whose ids `#step_in` takes.
+
 ## 0.1.2 - 2026-12-24
 
 - Accept messages numbered 0, as `lldb-dap` sends them, and `null` bodies and arguments.

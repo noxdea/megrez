@@ -68,8 +68,8 @@ launch.await(timeout: 5)
 ## Sessions
 
 Requests return `Megrez::Future`; call `await(timeout:)` where a blocking
-result is needed. Cancelling a future sends the DAP `cancel` request and
-rejects the local wait. Event callbacks are delivered in adapter arrival order.
+result is needed. Cancelling a future rejects the local wait, and sends the DAP `cancel` request
+to adapters that support it. Event callbacks are delivered in adapter arrival order.
 
 TCP adapters are supported with `Megrez::Session.tcp(host:, port:)`. Adapter
 reverse requests such as `runInTerminal` and `startDebugging` can be handled

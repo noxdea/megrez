@@ -65,16 +65,24 @@ module Megrez
       end
     end
 
+    # Variables of a result that was requested while the debuggee runs cannot be expanded.
     def evaluate(expression, frame_id: nil, context: "repl")
+      stopped = state == :stopped
       stopped_generation = generation
       expression = Protocol.string(expression, "expression")
       context = Protocol.string(context, "evaluation context", empty: false)
       arguments = {expression: expression, context: context}
       arguments[:frameId] = Protocol.integer(frame_id, "frame id") unless frame_id.nil?
-      send_request("evaluate", arguments, states: [:stopped]) do |body|
-        ensure_generation(stopped_generation)
+      send_request("evaluate", arguments, states: %i[running stopped]) do |body|
+        ensure_generation(stopped_generation) if stopped
         Results.evaluate(body, stopped_generation, expression)
       end
+    end
+
+    # Each target has the "id" that step_in takes as target_id.
+    def step_in_targets(frame_id)
+      frame_id = Protocol.integer(frame_id, "frame id")
+      send_request("stepInTargets", {frameId: frame_id}, states: [:stopped]) { |body| Results.step_in_targets(body) }
     end
 
     def completions(text, column, frame_id: nil)
