@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.3 - 2026-12-28
 
 - Accept the response to `Session#set_exception_breakpoints` without breakpoints, which the protocol allows. The request failed with an error although the adapter had set them.
 - Send `cancel` only to adapters that support it.
