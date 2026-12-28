@@ -10,9 +10,17 @@ class SessionTest < Minitest::Test
     )
 
     assert_equal :initialized, session.state
-    assert_raises(Megrez::Error) { session.launch({}) }
+    assert_equal({}, session.capabilities)
+    [-> { session.launch({}) }, -> { session.request("a") }].each do |call|
+      assert_match(/not started/, assert_raises(Megrez::Error) { call.call }.message)
+    end
     capabilities = session.start(adapter_id: "fake")
     assert capabilities.frozen?
+    assert_equal({
+      "clientID" => "megrez", "clientName" => "Megrez", "adapterID" => "fake", "linesStartAt1" => true, "columnsStartAt1" => true,
+      "pathFormat" => "path", "supportsVariableType" => true, "supportsVariablePaging" => true, "supportsProgressReporting" => true,
+      "supportsRunInTerminalRequest" => false, "supportsStartDebuggingRequest" => false
+    }, adapter.messages.first["arguments"])
     assert_raises(Megrez::Error) { session.start(adapter_id: "fake") }
     assert_equal({}, session.launch("program" => "app.rb").await(timeout: 1))
     assert_equal :configuring, session.state
@@ -21,6 +29,9 @@ class SessionTest < Minitest::Test
     assert_equal [4], result.map(&:line)
     assert result.first.verified
     assert result.first.frozen?
+    assert_equal({"source" => {"path" => "app.rb"}, "breakpoints" => [
+      {"line" => 4, "column" => 2, "condition" => "ready?", "hitCondition" => "3", "logMessage" => "hit"}
+    ]}, adapter.messages.last["arguments"])
     assert_equal 1, session.set_function_breakpoints(["main"]).await(timeout: 1).length
     assert_equal 1, session.set_exception_breakpoints(["raised"]).await(timeout: 1).length
     assert_equal 1, session.set_data_breakpoints([{dataId: "object.value"}]).await(timeout: 1).length
@@ -71,9 +82,13 @@ class SessionTest < Minitest::Test
     assert_equal [Megrez::ThreadInfo.new(id: 1, name: "main")], session.threads.await(timeout: 1)
     frame = session.stack_trace(1).await(timeout: 1).first
     assert_equal "main", frame.name
+    assert_equal({"path" => "app.rb"}, frame.source)
+    assert frame.source["path"].frozen?
     scope = session.scopes(frame.id).await(timeout: 1).first
     variables = session.variables(scope.variables_reference, start: 0, count: 3, filter: :named).await(timeout: 1)
     assert_equal %w[value0 value1 value2], variables.map(&:name)
+    assert_equal ["Integer", 0], [variables.first.type, variables.first.variables_reference]
+    assert_equal({"variablesReference" => 1, "start" => 0, "count" => 3, "filter" => "named"}, adapter.messages.last["arguments"])
     assert_equal "changed", session.set_variable(scope.variables_reference, "value0", "changed").await(timeout: 1).value
     assert_equal "changed", session.set_expression("value0", "changed", frame_id: frame.id).await(timeout: 1).value
     assert_equal "42", session.evaluate("6 * 7", frame_id: frame.id).await(timeout: 1).value
@@ -310,6 +325,8 @@ class SessionTest < Minitest::Test
     error = assert_raises(Megrez::AdapterError) { session.request("fail").await(timeout: 1) }
     assert_equal "fail", error.command
     assert_equal "denied", error.message
+    assert_equal({"error" => {"id" => 1}}, error.body)
+    assert error.body["error"].frozen?
     session.launch({}).await(timeout: 1)
     session.configuration_done.await(timeout: 1)
     wait_until { session.state == :stopped }
@@ -354,6 +371,7 @@ class SessionTest < Minitest::Test
     response = adapter.messages.find { |message| message["type"] == "response" && message["request_seq"] == request["seq"] }
     assert response["success"]
     assert_equal({"accepted" => true}, response["body"])
+    assert_equal({"configuration" => {"name" => "child"}}, received.first)
     assert received.first.frozen?
 
     unknown = adapter.request_client("runInTerminal", {})
@@ -362,6 +380,8 @@ class SessionTest < Minitest::Test
     end
     response = adapter.messages.find { |message| message["type"] == "response" && message["request_seq"] == unknown["seq"] }
     refute response["success"]
+    assert_equal "unsupported adapter request: runInTerminal", response["message"]
+    assert_equal ["unsupported adapter request: runInTerminal"], session.errors.map(&:message)
   ensure
     session&.close
   end
@@ -426,6 +446,7 @@ class SessionTest < Minitest::Test
     session, adapter = stopped_session
     adapter.emit("terminated")
     wait_until { session.state == :terminated }
+    assert_equal 2, session.generation
 
     session.disconnect.await(timeout: 1)
     assert_equal "disconnect", adapter.messages.last["command"]
@@ -451,10 +472,11 @@ class SessionTest < Minitest::Test
     session = Megrez::Session.new(Megrez::Transport.new(input, output))
     session.start(adapter_id: "fake")
 
-    assert_raises(Megrez::Error) { session.request("bad").await(timeout: 1) }
+    assert_match(/must be an object/, assert_raises(Megrez::Error) { session.request("bad").await(timeout: 1) }.message)
     assert_equal({}, session.request("good").await(timeout: 1))
     assert_equal :initialized, session.state
     assert_equal ["DAP event body must be an object"], session.errors.map(&:message).uniq
+    assert_instance_of Megrez::Error, session.errors.first
   ensure
     session&.close
     server&.kill
@@ -508,7 +530,9 @@ class SessionTest < Minitest::Test
       -> { session.disconnect(restart: "x") }, -> { session.set_breakpoints("", []) }, -> { session.set_breakpoints("a.rb", "1") },
       -> { session.set_exception_breakpoints([""]) }, -> { session.set_exception_breakpoints(["a"], options: [1]) },
       -> { session.set_data_breakpoints([{}]) }, -> { session.set_data_breakpoints([{dataId: ""}]) },
-      -> { session.data_breakpoint_info("") }, -> { session.data_breakpoint_info("a", frame_id: "1") }, -> { session.data_breakpoint_info("a", reference: 0) }
+      -> { session.variables("1") }, -> { session.request("a", []) }, -> { session.request("x" * 257) },
+      -> { session.request("a", 64.times.reduce(1) { |value, _| {x: value} }.then { |value| {x: value} }) },
+      -> { session.continue({}) }, -> { session.restart(1) }, -> { session.data_breakpoint_info("") }, -> { session.data_breakpoint_info("a", frame_id: "1") }, -> { session.data_breakpoint_info("a", reference: 0) }
     ].each_with_index do |call, index|
       assert_raises(Megrez::Error, ArgumentError, "call #{index}") { call.call }
     end
@@ -525,11 +549,14 @@ class SessionTest < Minitest::Test
       "stackTrace" => [{}, {"stackFrames" => [{"id" => 1, "name" => "x", "line" => -1, "column" => 0}]},
         {"stackFrames" => [{"id" => 1, "name" => "x", "line" => 1, "column" => 0, "source" => {"path" => 1}}]},
         {"stackFrames" => [{"id" => 1, "name" => "x", "line" => 1, "column" => 0, "source" => {"name" => 1}}]},
-        {"stackFrames" => [{"id" => 1, "name" => "x", "line" => 1, "column" => 0, "source" => {"sourceReference" => -1}}]}, {"stackFrames" => [1]}],
-      "scopes" => [{"scopes" => [{"name" => "x", "variablesReference" => 1}]}, {"scopes" => [{"name" => 1, "variablesReference" => 1, "expensive" => false}]}],
+        {"stackFrames" => [{"id" => 1, "name" => "x", "line" => 1, "column" => 0, "source" => {"sourceReference" => -1}}]}, {"stackFrames" => [1]},
+        {"stackFrames" => [{"id" => 1, "name" => "x", "line" => 1, "column" => 0, "source" => 1}]}],
+      "setBreakpoints" => [{"breakpoints" => [1]}],
+      "variables" => [{"variables" => [1]}],
+      "scopes" => [{"scopes" => [1]}, {"scopes" => [{"name" => "x", "variablesReference" => "1", "expensive" => false}]}, {"scopes" => [{"name" => "x", "variablesReference" => 1}]}, {"scopes" => [{"name" => 1, "variablesReference" => 1, "expensive" => false}]}],
       "evaluate" => [{}, {"result" => "1", "variablesReference" => 1 << 31}, {"result" => "1", "type" => 1}],
-      "completions" => [{"targets" => [{}]}, {"targets" => [{"label" => "x", "text" => 1}]}, {"targets" => [{"label" => "x", "start" => -1}]}],
-      "stepInTargets" => [{"targets" => [{"id" => "1", "label" => "x"}]}, {"targets" => [{"id" => 1}]}],
+      "completions" => [{"targets" => [1]}, {"targets" => [{}]}, {"targets" => [{"label" => "x", "text" => 1}]}, {"targets" => [{"label" => "x", "start" => -1}]}],
+      "stepInTargets" => [{"targets" => [1]}, {"targets" => [{"id" => "1", "label" => "x"}]}, {"targets" => [{"id" => 1}]}],
       "exceptionInfo" => [{"breakMode" => "always"}, {"exceptionId" => "E"}, {"exceptionId" => "E", "breakMode" => "always", "details" => 1},
         {"exceptionId" => "E", "breakMode" => "always", "description" => 1}],
       "dataBreakpointInfo" => [{"dataId" => nil}, {"dataId" => 1, "description" => "x"}, {"description" => "x", "accessTypes" => "read"}],
@@ -541,6 +568,8 @@ class SessionTest < Minitest::Test
         future = case command
                  when "threads" then session.threads
                  when "stackTrace" then session.stack_trace(1)
+                 when "setBreakpoints" then session.set_breakpoints("a.rb", [])
+                 when "variables" then session.variables((1 << 32) | 1)
                  when "scopes" then session.scopes(1)
                  when "evaluate" then session.evaluate("a")
                  when "completions" then session.completions("a", 1)
@@ -577,7 +606,277 @@ class SessionTest < Minitest::Test
     session&.close
   end
 
+  def test_constructor_checks_its_arguments
+    [%i[write close], %i[listen close], %i[listen write]].each do |methods|
+      transport = Class.new { methods.each { |name| define_method(name) { |*, &_block| nil } } }.new
+      assert_raises(ArgumentError, methods.inspect) { Megrez::Session.new(transport) }
+    end
+    assert_raises(ArgumentError) { Megrez::Session.new(Megrez::Testing::FakeAdapter.new.transport, dispatch: nil) }
+
+    closed = 0
+    transport = Class.new do
+      define_method(:listen) { |&_receive| raise Megrez::Error, "no connection" }
+      define_method(:write) { |_message| nil }
+      define_method(:close) { closed += 1 }
+    end.new
+    assert_equal "no connection", assert_raises(Megrez::Error) { Megrez::Session.new(transport) }.message
+    assert_equal 1, closed
+  end
+
+  def test_start_checks_its_arguments_and_closes_the_session_when_the_adapter_fails
+    adapter = Megrez::Testing::FakeAdapter.new(responses: {"initialize" => ->(*) { raise Megrez::AdapterError.new("initialize", "denied") }})
+    session, = session_for(adapter)
+    [{adapter_id: ""}, {adapter_id: "x" * 257}, {lines_start_at_1: nil}, {columns_start_at_1: 1}, {path_format: "url"}].each do |options|
+      assert_raises(Megrez::Error, ArgumentError, options.inspect) { session.start(**{adapter_id: "x"}.merge(options)) }
+    end
+    assert_empty adapter.messages
+    assert_equal :initialized, session.state
+
+    assert_equal "denied", assert_raises(Megrez::AdapterError) { session.start(adapter_id: "x" * 256) }.message
+    assert_equal [:terminated, false], [session.state, session.transport.alive?]
+    [-> { session.launch({}) }, -> { session.request("a") }].each do |call|
+      assert_match(/closed/, assert_raises(Megrez::Error) { call.call }.message)
+    end
+  ensure
+    session&.close
+  end
+
+  def test_handlers_need_a_block_and_a_name
+    session, = session_for
+    handler = -> {}
+    assert_same handler, session.on(:stopped, &handler)
+    assert_same handler, session.on_request("x" * 256, &handler)
+    [-> { session.on(:stopped) }, -> { session.on_request("a") }].each { |call| assert_raises(ArgumentError) { call.call } }
+    ["", "x" * 257].each { |name| assert_raises(Megrez::Error) { session.on_request(name) { nil } } }
+  ensure
+    session&.close
+  end
+
+  def test_invalid_calls_leave_the_state_alone
+    session, = session_for
+    session.start(adapter_id: "fake")
+    assert_raises(Megrez::Error) { session.launch(1) }
+    assert_equal :initialized, session.state
+    session.launch({}).await(timeout: 1)
+    session.configuration_done.await(timeout: 1)
+    wait_until { session.state == :stopped }
+    session.continue(1).await(timeout: 1)
+    wait_until { session.state == :running }
+    assert_match(/invalid while running/, assert_raises(Megrez::Error) { session.continue(1) }.message)
+    assert_raises(Megrez::Error) { session.pause("1") }
+    assert_equal :running, session.state
+  ensure
+    session&.close
+  end
+
+  def test_too_many_pending_requests
+    session, adapter = session_for
+    session.start(adapter_id: "fake")
+    futures = Array.new(1024) { session.request("never") }
+    assert_match(/too many/, assert_raises(Megrez::Error) { session.request("never") }.message)
+    assert_equal (1..1025).to_a, adapter.messages.map { |message| message["seq"] }
+
+    session.close
+    assert(futures.all? { |future| assert_raises(Megrez::Error) { future.await(timeout: 1) }.message.include?("closed") })
+  ensure
+    session&.close
+  end
+
+  def test_failed_writes_fail_their_request_only
+    adapter = Megrez::Testing::FakeAdapter.new(responses: {"broken" => ->(*) { raise Megrez::Error, "write failed" }})
+    session, = session_for(adapter)
+    session.start(adapter_id: "fake")
+    1025.times do
+      future = session.request("broken")
+      assert future.done?
+      assert_equal "write failed", assert_raises(Megrez::Error) { future.await }.message
+    end
+    assert_equal({}, session.request("x" * 256).await(timeout: 1))
+  ensure
+    session&.close
+  end
+
+  def test_results_that_arrive_after_the_debuggee_moved_on_are_rejected
+    {
+      "scopes" => ->(session, _reference) { session.scopes(10) }, "variables" => ->(session, reference) { session.variables(reference) },
+      "setVariable" => ->(session, reference) { session.set_variable(reference, "a", "1") },
+      "setExpression" => ->(session, _reference) { session.set_expression("a", "1") }, "evaluate" => ->(session, _reference) { session.evaluate("a") }
+    }.each do |command, call|
+      body = {"scopes" => [], "variables" => [], "value" => "1", "result" => "1"}
+      {"stopped" => :stopped, "continued" => :running}.each do |event, state|
+        held = nil
+        adapter = Megrez::Testing::FakeAdapter.new(responses: {command => ->(_arguments, request) { held = request; [] }})
+        session, = stopped_session(adapter: adapter)
+        generation = session.generation
+        future = call.call(session, (generation << 32) | 1)
+        adapter.emit(event, "threadId" => 1)
+        wait_until { session.state == state && session.generation == (event == "stopped" ? generation + 1 : generation) }
+        respond(session, held, body)
+        assert_match(/resumed/, assert_raises(Megrez::Error, command) { future.await(timeout: 1) }.message)
+      ensure
+        session&.close
+      end
+    end
+  end
+
+  def test_references_and_optional_values
+    bodies = {
+      "evaluate" => {"result" => "x"}, "setExpression" => {"value" => "x", "variablesReference" => 0x7fff_ffff},
+      "setBreakpoints" => {"breakpoints" => [{"id" => 3, "verified" => false, "message" => "no code", "line" => 4, "column" => 2}]}
+    }
+    session, adapter = stopped_session(adapter: Megrez::Testing::FakeAdapter.new(responses: bodies))
+    result = session.evaluate("x").await(timeout: 1)
+    assert_equal [nil, 0], [result.type, result.variables_reference]
+    assert_match(/not expandable/, assert_raises(Megrez::Error) { session.variables(result.variables_reference) }.message)
+    reference = session.set_expression("x", "x").await(timeout: 1).variables_reference
+    session.set_variable(reference, "a", "1").await(timeout: 1)
+    assert_equal({"variablesReference" => 0x7fff_ffff, "name" => "a", "value" => "1"}, adapter.messages.last["arguments"])
+    breakpoint = session.set_breakpoints("a.rb", []).await(timeout: 1).first
+    assert_equal [3, false, "no code", 4, 2, nil], [breakpoint.id, breakpoint.verified, breakpoint.message, breakpoint.line, breakpoint.column, breakpoint.source]
+  ensure
+    session&.close
+  end
+
+  def test_unexpected_responses
+    session, = session_for
+    session.start(adapter_id: "fake")
+    respond(session, {"seq" => 77, "command" => "never"})
+    assert_equal ["unsolicited DAP response"], session.errors.map(&:message)
+    future = session.request("never", 63.times.reduce(1) { |value, _| {x: value} }.then { |value| {x: value} })
+    respond(session, {"seq" => future.id, "command" => "other"})
+    assert_match(/mismatched/, assert_raises(Megrez::Error) { future.await(timeout: 1) }.message)
+
+    cancelled = session.request("never")
+    cancelled.cancel
+    received = {"type" => "response", "request_seq" => cancelled.id}
+    session.send(:enqueue, nil, Megrez::Transport::InvalidMessage.new("bad body", received))
+    assert_equal 1, session.errors.length
+    session.send(:enqueue, {"seq" => 1, "type" => "unknown"}, nil)
+    wait_until { session.errors.length == 2 }
+
+    session.close
+    respond(session, {"seq" => 78, "command" => "never"})
+    assert_equal 2, session.errors.length
+  ensure
+    session&.close
+  end
+
+  def test_errors_are_kept_short
+    session, adapter = session_for
+    messages = [["RuntimeError: ", RuntimeError.new("ab" * 3000)], ["", Megrez::Error.new("a#{"b" * 4096}")], ["", Megrez::AdapterError.new("broken", "last")]]
+    queue = messages.map(&:last)
+    session.on(:broken) { raise queue.shift }
+    3.times { adapter.emit("broken") }
+    wait_until { session.errors.length == 3 }
+    assert_equal messages.map { |prefix, error| "#{prefix}#{error.message}"[0, 4096] }, session.errors.map(&:message)
+    assert_same messages.last.last, session.errors.last
+
+    session.on(:counted) { |body| raise body["number"].to_s }
+    105.times { |number| adapter.emit("counted", "number" => number) }
+    wait_until { session.errors.last.message == "RuntimeError: 104" }
+    assert_equal (5..104).map { |number| "RuntimeError: #{number}" }, session.errors.map(&:message)
+  ensure
+    session&.close
+  end
+
+  def test_failing_reverse_requests_are_answered_with_the_reason
+    session, adapter = session_for
+    results = {"number" => 5, "object" => {a: Object.new}, "nothing" => nil}
+    results.each { |name, value| session.on_request(name.to_sym) { value } }
+    session.on_request("long") { raise "ab" * 3000 }
+    {
+      "number" => [false, "adapter request result must be an object"], "object" => [false, "unsupported DAP value: Object"],
+      "long" => [false, ("ab" * 3000)[0, 4096]], "nothing" => [true, nil]
+    }.each do |name, expected|
+      request = adapter.request_client(name)
+      answer = nil
+      wait_until { answer = adapter.messages.find { |message| message["request_seq"] == request["seq"] } }
+      assert_equal expected, answer.values_at("success", "message"), name
+    end
+    assert_equal 3, session.errors.length
+  ensure
+    session&.close
+  end
+
+  def test_handlers_may_close_the_session
+    %w[event request].each do |kind|
+      session, adapter = session_for
+      results = Queue.new
+      close = lambda do |_body|
+        results << [session.close, session.state]
+        {}
+      end
+      kind == "event" ? session.on(:stopped, &close) : session.on_request("stopped", &close)
+      kind == "event" ? adapter.emit("stopped") : adapter.request_client("stopped")
+
+      assert_equal [nil, :terminated], results.pop
+      wait_until { !session.instance_variable_get(:@dispatcher).alive? }
+      assert_empty session.errors
+      assert_empty adapter.messages
+    ensure
+      session&.close
+    end
+  end
+
+  def test_close_with_a_full_event_queue
+    release = Queue.new
+    session, adapter = session_for(dispatch: ->(&block) { release.pop; block.call })
+    1030.times { adapter.emit("output") }
+    wait_until { session.instance_variable_get(:@inbound).size == 1024 }
+    worker = Thread.new { session.close }
+    release.close
+
+    assert worker.join(10), "close did not return"
+  ensure
+    worker&.kill
+    release&.close
+  end
+
+  def test_a_handler_may_close_the_session_with_a_full_event_queue
+    session, adapter = session_for
+    closed = Queue.new
+    session.on(:output) do
+      wait_until { session.instance_variable_get(:@inbound).size == 1024 }
+      closed << session.close
+    end
+    1030.times { adapter.emit("output") }
+    worker = Thread.new { closed.pop }
+
+    assert worker.join(10), "close did not return"
+    assert_empty closed
+  ensure
+    worker&.kill
+  end
+
+  def test_a_lost_connection_ends_the_session
+    adapter_input, output = IO.pipe
+    input, adapter_output = IO.pipe
+    [adapter_input, output, input, adapter_output].each(&:binmode)
+    session = Megrez::Session.new(Megrez::Transport.new(input, output))
+    server = Thread.new do
+      request = Megrez::Transport.read_message(adapter_input)
+      adapter_output.write(Megrez::Transport.frame({seq: 1, type: "response", request_seq: request["seq"], success: true, command: "initialize", body: {}}))
+      Megrez::Transport.read_message(adapter_input)
+      adapter_output.close
+    end
+    session.start(adapter_id: "fake")
+    error = assert_raises(Megrez::Error) { session.request("a").await(timeout: 5) }
+
+    assert_equal "debug adapter closed its connection", error.message
+    assert_equal [:terminated, 1, ["debug adapter closed its connection"]], [session.state, session.generation, session.errors.map(&:message)]
+  ensure
+    session&.close
+    server&.join(1)
+    [adapter_input, output, input, adapter_output].each { |io| io&.close }
+  end
+
   private
+
+  def respond(session, request, body = {})
+    session.send(:enqueue, {
+      "seq" => 999, "type" => "response", "request_seq" => request["seq"], "success" => true, "command" => request["command"], "body" => body
+    }, nil)
+  end
 
   def stopped_session(variable_count: 3, adapter: Megrez::Testing::FakeAdapter.new(variable_count: variable_count), **options)
     session, = session_for(adapter, **options)

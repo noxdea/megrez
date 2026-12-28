@@ -40,4 +40,41 @@ class FutureTest < Minitest::Test
     assert_equal 42, future.await(timeout: 0)
     refute future.cancel
   end
+
+
+  def test_callbacks_run_once_with_the_first_result
+    results = []
+    future = Megrez::Future.new(1)
+    assert_same future, future.then { |value, _error| results << value }
+    assert_same future, future.fulfill(1)
+    future.fulfill(2)
+    future.on_complete { |value, _error| results << [:late, value] }
+
+    assert_equal [1, [:late, 1]], results
+    assert_equal 1, future.await
+    assert_raises(ArgumentError) { future.then }
+    assert_raises(ArgumentError) { future.on_complete }
+  end
+
+  def test_await_rejects_invalid_timeouts
+    future = Megrez::Future.new(1)
+    ["1", -0.5, Float::INFINITY].each { |timeout| assert_raises(ArgumentError, timeout.inspect) { future.await(timeout: timeout) } }
+    refute future.done?
+  end
+
+  def test_cancellation_does_not_start_twice
+    nested = []
+    future = Megrez::Future.new(1) { nested << future.cancel }
+
+    assert future.cancel
+    assert_equal [false], nested
+  end
+
+  def test_callback_errors_name_the_class_and_are_cut
+    future = Megrez::Future.new(1)
+    future.fulfill
+    future.then { raise "failure" * 1000 }
+
+    assert_equal ["RuntimeError: #{"failure" * 1000}"[0, 2048]], future.callback_errors.map(&:message)
+  end
 end
