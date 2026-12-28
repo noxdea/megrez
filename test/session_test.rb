@@ -502,7 +502,13 @@ class SessionTest < Minitest::Test
       -> { session.continue("1") }, -> { session.step_over(1, granularity: :word) }, -> { session.restart_frame("1") },
       -> { session.set_function_breakpoints([""]) }, -> { session.set_breakpoints("a.rb", [{line: 1}]) },
       -> { session.request("") }, -> { session.request("a", {1 => 2}) }, -> { session.request("a", {a: Float::NAN}) },
-      -> { session.request("a", {a: Object.new}) }
+      -> { session.request("a", {a: Object.new}) }, -> { session.stack_trace(1, start: -1) }, -> { session.completions(1, 1) },
+      -> { session.completions("a", 1, frame_id: "1") }, -> { session.step_in(1, target_id: "1") }, -> { session.step_in_targets("1") },
+      -> { session.continue(1, all: 1) }, -> { session.reverse_continue(1, all: nil) }, -> { session.disconnect(terminate: 1) },
+      -> { session.disconnect(restart: "x") }, -> { session.set_breakpoints("", []) }, -> { session.set_breakpoints("a.rb", "1") },
+      -> { session.set_exception_breakpoints([""]) }, -> { session.set_exception_breakpoints(["a"], options: [1]) },
+      -> { session.set_data_breakpoints([{}]) }, -> { session.set_data_breakpoints([{dataId: ""}]) },
+      -> { session.data_breakpoint_info("") }, -> { session.data_breakpoint_info("a", frame_id: "1") }, -> { session.data_breakpoint_info("a", reference: 0) }
     ].each_with_index do |call, index|
       assert_raises(Megrez::Error, ArgumentError, "call #{index}") { call.call }
     end
@@ -517,12 +523,15 @@ class SessionTest < Minitest::Test
     {
       "threads" => [{"threads" => [1]}, {"threads" => [{"id" => "1", "name" => "x"}]}],
       "stackTrace" => [{}, {"stackFrames" => [{"id" => 1, "name" => "x", "line" => -1, "column" => 0}]},
-        {"stackFrames" => [{"id" => 1, "name" => "x", "line" => 1, "column" => 0, "source" => {"path" => 1}}]}],
+        {"stackFrames" => [{"id" => 1, "name" => "x", "line" => 1, "column" => 0, "source" => {"path" => 1}}]},
+        {"stackFrames" => [{"id" => 1, "name" => "x", "line" => 1, "column" => 0, "source" => {"name" => 1}}]},
+        {"stackFrames" => [{"id" => 1, "name" => "x", "line" => 1, "column" => 0, "source" => {"sourceReference" => -1}}]}, {"stackFrames" => [1]}],
       "scopes" => [{"scopes" => [{"name" => "x", "variablesReference" => 1}]}, {"scopes" => [{"name" => 1, "variablesReference" => 1, "expensive" => false}]}],
       "evaluate" => [{}, {"result" => "1", "variablesReference" => 1 << 31}, {"result" => "1", "type" => 1}],
       "completions" => [{"targets" => [{}]}, {"targets" => [{"label" => "x", "text" => 1}]}, {"targets" => [{"label" => "x", "start" => -1}]}],
       "stepInTargets" => [{"targets" => [{"id" => "1", "label" => "x"}]}, {"targets" => [{"id" => 1}]}],
-      "exceptionInfo" => [{"breakMode" => "always"}, {"exceptionId" => "E"}, {"exceptionId" => "E", "breakMode" => "always", "details" => 1}],
+      "exceptionInfo" => [{"breakMode" => "always"}, {"exceptionId" => "E"}, {"exceptionId" => "E", "breakMode" => "always", "details" => 1},
+        {"exceptionId" => "E", "breakMode" => "always", "description" => 1}],
       "dataBreakpointInfo" => [{"dataId" => nil}, {"dataId" => 1, "description" => "x"}, {"description" => "x", "accessTypes" => "read"}],
       "source" => [{}, {"content" => "x", "mimeType" => 1}]
     }.each do |command, bodies|
