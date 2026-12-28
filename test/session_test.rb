@@ -488,10 +488,89 @@ class SessionTest < Minitest::Test
     session&.close
   end
 
+  def test_invalid_arguments_are_rejected_before_anything_is_sent
+    session, adapter = stopped_session
+    scope = session.scopes(10).await(timeout: 1).first.variables_reference
+    sent = adapter.messages.length
+    [
+      -> { session.scopes("1") }, -> { session.stack_trace("1") }, -> { session.stack_trace(1, levels: -1) },
+      -> { session.variables(scope, start: -1) }, -> { session.variables(scope, count: "1") }, -> { session.variables(scope, filter: :all) },
+      -> { session.variables(0) }, -> { session.set_variable(scope, 1, "x") }, -> { session.set_variable(scope, "a", 1) },
+      -> { session.set_expression("", "1") }, -> { session.set_expression("a", 1) }, -> { session.set_expression("a", "1", frame_id: "1") },
+      -> { session.evaluate(1) }, -> { session.evaluate("a", context: "") }, -> { session.evaluate("a", frame_id: "1") },
+      -> { session.completions("a", -1) }, -> { session.exception_info("1") }, -> { session.source(-1) },
+      -> { session.continue("1") }, -> { session.step_over(1, granularity: :word) }, -> { session.restart_frame("1") },
+      -> { session.set_function_breakpoints([""]) }, -> { session.set_breakpoints("a.rb", [{line: 1}]) },
+      -> { session.request("") }, -> { session.request("a", {1 => 2}) }, -> { session.request("a", {a: Float::NAN}) },
+      -> { session.request("a", {a: Object.new}) }
+    ].each_with_index do |call, index|
+      assert_raises(Megrez::Error, ArgumentError, "call #{index}") { call.call }
+    end
+
+    assert_equal sent, adapter.messages.length
+    assert_equal :stopped, session.state
+  ensure
+    session&.close
+  end
+
+  def test_malformed_response_bodies_fail_their_request
+    {
+      "threads" => [{"threads" => [1]}, {"threads" => [{"id" => "1", "name" => "x"}]}],
+      "stackTrace" => [{}, {"stackFrames" => [{"id" => 1, "name" => "x", "line" => -1, "column" => 0}]},
+        {"stackFrames" => [{"id" => 1, "name" => "x", "line" => 1, "column" => 0, "source" => {"path" => 1}}]}],
+      "scopes" => [{"scopes" => [{"name" => "x", "variablesReference" => 1}]}, {"scopes" => [{"name" => 1, "variablesReference" => 1, "expensive" => false}]}],
+      "evaluate" => [{}, {"result" => "1", "variablesReference" => 1 << 31}, {"result" => "1", "type" => 1}],
+      "completions" => [{"targets" => [{}]}, {"targets" => [{"label" => "x", "text" => 1}]}, {"targets" => [{"label" => "x", "start" => -1}]}],
+      "stepInTargets" => [{"targets" => [{"id" => "1", "label" => "x"}]}, {"targets" => [{"id" => 1}]}],
+      "exceptionInfo" => [{"breakMode" => "always"}, {"exceptionId" => "E"}, {"exceptionId" => "E", "breakMode" => "always", "details" => 1}],
+      "dataBreakpointInfo" => [{"dataId" => nil}, {"dataId" => 1, "description" => "x"}, {"description" => "x", "accessTypes" => "read"}],
+      "source" => [{}, {"content" => "x", "mimeType" => 1}]
+    }.each do |command, bodies|
+      bodies.each do |body|
+        adapter = Megrez::Testing::FakeAdapter.new(responses: {command => body})
+        session = stopped_session(adapter: adapter).first
+        future = case command
+                 when "threads" then session.threads
+                 when "stackTrace" then session.stack_trace(1)
+                 when "scopes" then session.scopes(1)
+                 when "evaluate" then session.evaluate("a")
+                 when "completions" then session.completions("a", 1)
+                 when "stepInTargets" then session.step_in_targets(1)
+                 when "exceptionInfo" then session.exception_info(1)
+                 when "dataBreakpointInfo" then session.data_breakpoint_info("a")
+                 when "source" then session.source(1)
+                 end
+        assert_raises(Megrez::Error, "#{command} #{body}") { future.await(timeout: 5) }
+        assert_equal :stopped, session.state
+      ensure
+        session&.close
+      end
+    end
+  end
+
+  def test_attach_step_out_and_restart
+    session, adapter = session_for
+    session.start(adapter_id: "fake")
+    session.attach("port" => 1).await(timeout: 1)
+    assert_equal :configuring, session.state
+    session.configuration_done.await(timeout: 1)
+
+    {
+      -> { session.step_out(1) } => ["stepOut", {"threadId" => 1}],
+      -> { session.restart_frame(10) } => ["restartFrame", {"frameId" => 10}],
+      -> { session.restart("x" => 1) } => ["restart", {"x" => 1}]
+    }.each do |call, request|
+      wait_until { session.state == :stopped }
+      assert_equal({}, call.call.await(timeout: 1))
+      assert_equal request, adapter.messages.last.values_at("command", "arguments")
+    end
+  ensure
+    session&.close
+  end
+
   private
 
-  def stopped_session(variable_count: 3, **options)
-    adapter = Megrez::Testing::FakeAdapter.new(variable_count: variable_count)
+  def stopped_session(variable_count: 3, adapter: Megrez::Testing::FakeAdapter.new(variable_count: variable_count), **options)
     session, = session_for(adapter, **options)
     session.start(adapter_id: "fake")
     session.launch({}).await(timeout: 1)
