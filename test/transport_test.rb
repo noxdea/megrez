@@ -13,17 +13,34 @@ class TransportTest < Minitest::Test
 
   def test_rejects_invalid_headers_and_bodies
     valid = '{"seq":1,"type":"event","event":"stopped"}'
-    cases = [
-      "Content-Type: application/json\r\n\r\n#{valid}",
-      "Content-Length: x\r\n\r\n#{valid}",
-      "Content-Length: 2\r\nContent-Length: 2\r\n\r\n{}",
-      "Content-Length: 20\r\n\r\n{}",
-      "Content-Length: 1\n\n{}",
-      "Content-Length: 2\r\n\r\n[]",
-      "Content-Length: 2\r\nContent-Type: application/json; charset=latin1\r\n\r\n{}"
-    ]
+    length = "Content-Length: #{valid.bytesize}\r\n"
+    read = ->(frame) { Megrez::Transport.read_message(StringIO.new(frame.b)) }
+    {
+      "Content-Type: application/json\r\n\r\n#{valid}" => /Content-Length/,
+      "Content-Length: x\r\n\r\n#{valid}" => /Content-Length/,
+      "#{length}content-length: #{valid.bytesize}\r\n\r\n#{valid}" => /duplicate/,
+      "Content-Length: 0\r\n\r\n#{valid}" => /oversized DAP message/,
+      "Content-Length: #{(32 << 20) + 1}\r\n\r\n#{valid}" => /oversized DAP message/,
+      "Content-Length: 200\r\n\r\n#{valid}" => /truncated DAP body/,
+      length => /truncated or oversized DAP header/,
+      "#{length.chomp}\n\n#{valid}" => /truncated or oversized DAP header/,
+      "#{length}A: #{"x" * 8192}\r\n\r\n#{valid}" => /oversized DAP header/,
+      "#{length}#{("A".."C").map { |name| "#{name}: #{"x" * 8000}\r\n" }.join}\r\n#{valid}" => /oversized DAP headers/,
+      "#{length}A: \u00e9\r\n\r\n#{valid}" => /non-ASCII/,
+      "#{length}A B: c\r\n\r\n#{valid}" => /invalid DAP header/,
+      "#{length}A\r\n\r\n#{valid}" => /invalid DAP header/,
+      "#{length}Content-Type: application/json; charset=latin1\r\n\r\n#{valid}" => /character encoding/,
+      "Content-Length: 2\r\n\r\n[]" => /must be an object/,
+      "Content-Length: 1\r\n\r\n{" => /invalid DAP JSON/,
+      "Content-Length: 3\r\n\r\n\"\xFF\"" => /UTF-8/
+    }.each do |frame, message|
+      assert_match message, assert_raises(Megrez::Error, frame[0, 60]) { read.call(frame) }.message
+    end
 
-    cases.each { |frame| assert_raises(Megrez::Error) { Megrez::Transport.read_message(StringIO.new(frame.b)) } }
+    assert_nil read.call("")
+    ["#{length}\r\n", "content-length:#{valid.bytesize}\r\nContent-Type: application/json; charset=\"UTF-8\"\r\nX-A: b:c\r\n\r\n"].each do |headers|
+      assert_equal JSON.parse(valid), read.call(headers + valid)
+    end
   end
 
   def test_rejects_malformed_messages_and_resource_exhaustion
@@ -63,6 +80,12 @@ class TransportTest < Minitest::Test
     session&.close
   end
 
+  def test_stdio_command_without_arguments_is_no_shell_command
+    error = assert_raises(Megrez::Error) { Megrez::Transport.stdio(command: ["#{RbConfig.ruby} -v"]) }
+
+    assert_match(/spawn failed/, error.message)
+  end
+
   def test_tcp_transport_round_trip
     adapter = Megrez::Testing::FakeAdapter.new
     server = TCPServer.new("127.0.0.1", 0)
@@ -88,7 +111,10 @@ class TransportTest < Minitest::Test
     invalid_commands.each do |command|
       assert_raises(ArgumentError) { Megrez::Transport.stdio(command: command) }
     end
-    assert_raises(ArgumentError) { Megrez::Transport.stdio(command: ["ruby"], env: {"BAD=KEY" => "x"}) }
+    [{"BAD=KEY" => "x"}, {"" => "x"}, {"A" => 1}, {"A" => "x\0"}, []].each do |env|
+      assert_raises(ArgumentError, env.inspect) { Megrez::Transport.stdio(command: ["ruby"], env: env) }
+    end
+    assert_raises(ArgumentError) { Megrez::Transport.stdio(command: ["ruby"], cwd: "x\0") }
     assert_raises(ArgumentError) { Megrez::Transport.tcp(host: "", port: 1) }
     assert_raises(ArgumentError) { Megrez::Transport.tcp(host: "localhost", port: 0) }
   end

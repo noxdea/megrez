@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Start an adapter whose command has no arguments without a shell. A path with a space failed, and shell syntax ran.
+
 ## 0.1.3 - 2026-12-28
 
 - Accept the response to `Session#set_exception_breakpoints` without breakpoints, which the protocol allows. The request failed with an error although the adapter had set them.

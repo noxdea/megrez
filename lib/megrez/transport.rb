@@ -30,7 +30,8 @@ module Megrez
       raise ArgumentError, "cwd must be a path string" unless cwd.nil? || (cwd.is_a?(String) && !cwd.include?("\0"))
 
       options = cwd ? {chdir: cwd} : {}
-      input, output, error, process = Open3.popen3(env, *command, **options)
+      # Ruby hands a single string to a shell, but not a pair of the path and the name.
+      input, output, error, process = Open3.popen3(env, [command.first, command.first], *command.drop(1), **options)
       new(output, input, process: process, stderr: error, closeables: [input, output, error])
     rescue SystemCallError => error
       raise Error, "debug adapter spawn failed: #{error.message}"
