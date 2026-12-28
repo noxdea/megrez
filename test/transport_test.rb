@@ -273,7 +273,7 @@ class TransportTest < Minitest::Test
 
   def test_stdio_command_gets_its_arguments_environment_and_directory
     script = <<~RUBY
-      $stdout.binmode
+      [$stdout, $stderr].each(&:binmode)
       205.times { |index| warn "line \#{index}" }
       body = JSON.generate({seq: 1, type: "event", event: "output", body: {values: [File.realpath(Dir.pwd), ENV["MEGREZ_A"], ENV["MEGREZ_B"], *ARGV]}})
       print "Content-Length: \#{body.bytesize}\\r\\n\\r\\n\#{body}"
